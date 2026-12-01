@@ -9,7 +9,7 @@ O usuário pede campanhas no chat. Você decide a estratégia e um **executor** 
 
 ## Configuração
 
-Antes do primeiro uso, o usuário precisa ter um executor que siga o contrato descrito abaixo. A skill não traz credenciais nem endereços: pergunte ao usuário, ou leia da configuração dele, estes dados:
+Antes do primeiro uso, o usuário precisa ter um executor que siga o contrato descrito abaixo. O repositório desta skill traz um pronto para o n8n (`n8n/executor-meta-ads.json`; no resumo da execução, leia o nó `Resumo Compacto`). A skill não traz credenciais nem endereços: pergunte ao usuário, ou leia da configuração dele, estes dados:
 
 - **Como chamar o executor.** Pode ser:
   - um workflow do n8n chamado pelo MCP do n8n (`execute_workflow` com `executionMode: "manual"` e `inputs: { type: "webhook", webhookData: { method: "POST", body: <pedido> } }`, depois `get_execution` com `includeData: true` no nó que devolve o resumo; se o status vier `running`, consulte de novo);

@@ -19,16 +19,17 @@ Chamar a Graph API passo a passo pelo modelo gasta muitos tokens e deixa as trav
 - `DELETE` é bloqueado (use `ARCHIVED`);
 - ativar só passa com `allow_activate: true`, enviado apenas quando você pede.
 
-O contrato do executor (formato do pedido e da resposta) está em [`SKILL.md`](skills/meta-ads-campanhas/SKILL.md). Ele pode ser um workflow do n8n ou qualquer endpoint HTTP.
+O contrato do executor (formato do pedido e da resposta) está em [`SKILL.md`](skills/meta-ads-campanhas/SKILL.md). Este repositório traz um executor pronto para o n8n, em [`n8n/`](n8n/README.md), mas qualquer endpoint HTTP que siga o contrato funciona.
 
 ## Instalação
 
-Copie a pasta `skills/meta-ads-campanhas` para:
+1. **Executor:** importe [`n8n/executor-meta-ads.json`](n8n/executor-meta-ads.json) no seu n8n e configure as duas credenciais (chave do webhook e token da Meta), seguindo [`n8n/README.md`](n8n/README.md).
+2. **Skill:** copie a pasta `skills/meta-ads-campanhas` para:
+   - `~/.claude/skills/` (todas as sessões do Claude Code), ou
+   - `.claude/skills/` dentro de um projeto.
+3. Diga ao Claude como chamar o seu executor (MCP do n8n ou URL do webhook) e tenha em mãos os IDs das suas contas de anúncio.
 
-- `~/.claude/skills/` (todas as sessões do Claude Code), ou
-- `.claude/skills/` dentro de um projeto.
-
-Depois, configure o acesso ao seu executor e tenha em mãos os IDs das suas contas de anúncio. A skill não contém credenciais, tokens nem IDs de contas.
+O repositório não contém credenciais, tokens nem IDs de contas.
 
 ## Estrutura
 
@@ -38,6 +39,9 @@ skills/meta-ads-campanhas/
 └── references/
     ├── playbook.md         # estratégia, estrutura e nomenclatura
     └── payloads.md         # payloads por objetivo e erros conhecidos
+n8n/
+├── executor-meta-ads.json  # workflow do executor para importar no n8n
+└── README.md               # instalação, credenciais e exemplos de chamada
 ```
 
 ## Aviso

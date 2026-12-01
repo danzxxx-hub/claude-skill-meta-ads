@@ -1,0 +1,522 @@
+{
+  "name": "Executor Meta Ads (Claude)",
+  "nodes": [
+    {
+      "id": "c6764df3-fa50-4ecd-a9b9-e5448129bd3b",
+      "name": "Receber Pedido do Claude",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2.1,
+      "position": [
+        0,
+        300
+      ],
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "meta-ads-executor",
+        "authentication": "headerAuth",
+        "responseMode": "lastNode",
+        "responseData": "firstEntryJson",
+        "options": {}
+      }
+    },
+    {
+      "id": "42063b22-c3d2-47c1-a731-94237789cc1b",
+      "name": "Validar e Normalizar Pedido",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        240,
+        300
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "language": "javaScript",
+        "jsCode": "const raw = $input.first().json;\nconst b = raw.body && typeof raw.body === 'object' && Object.keys(raw.body).length ? raw.body : raw;\nconst errors = [];\nconst api = String(b.api_version || 'v26.0');\nif (!/^v\\d+\\.\\d+$/.test(api)) errors.push('api_version invalida: ' + api);\nconst actId = b.ad_account_id ? String(b.ad_account_id).replace(/^act_/, '') : '';\nconst steps = Array.isArray(b.steps) ? b.steps : [];\nif (!steps.length) errors.push('steps vazio');\nif (steps.length > 80) errors.push('maximo de 80 passos por chamada');\nconst allowActivate = b.allow_activate === true;\nconst refs = new Set();\nconst norm = steps.map((s, idx) => {\n  const ref = String(s.ref || ('s' + idx));\n  if (refs.has(ref)) errors.push('ref duplicada: ' + ref);\n  refs.add(ref);\n  const method = String(s.method || 'GET').toUpperCase();\n  if (!['GET', 'POST'].includes(method)) errors.push(ref + ': metodo nao permitido (apenas GET e POST)');\n  let path = String(s.path || '').trim().replace(/^\\/+/, '');\n  if (path.includes('{act}')) {\n    if (!actId) errors.push(ref + ': {act} usado sem ad_account_id');\n    path = path.split('{act}').join('act_' + actId);\n  }\n  if (!path || path.includes('..') || /^https?:/i.test(path)) errors.push(ref + ': path invalido');\n  const params = s.params && typeof s.params === 'object' ? { ...s.params } : {};\n  if (method === 'POST') {\n    const isCreate = /(^|\\/)(campaigns|adsets|ads)$/.test(path);\n    if (isCreate) params.status = 'PAUSED';\n    if (params.status === 'DELETED') errors.push(ref + ': exclusao bloqueada');\n    if (!isCreate && params.status && !['PAUSED', 'ARCHIVED'].includes(params.status) && !allowActivate) {\n      errors.push(ref + ': ativar exige allow_activate=true');\n    }\n  }\n  return { ref, method, path, params };\n});\nreturn [{ json: { api, steps: norm, i: 0, results: {}, out: [], error: errors.length ? { ref: 'validacao', message: errors.join(' | ') } : null, done: errors.length > 0 } }];\n"
+      }
+    },
+    {
+      "id": "b9df1e41-85a2-4427-abab-b1656f429dc7",
+      "name": "Pedido Valido?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        480,
+        300
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "leftValue": "={{ $json.done }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "false",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        }
+      }
+    },
+    {
+      "id": "b5d7c36c-e5f8-420c-b205-40d3bb94e04c",
+      "name": "Preparar Chamada",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        720,
+        300
+      ],
+      "parameters": {
+        "mode": "runOnceForEachItem",
+        "language": "javaScript",
+        "jsCode": "const st = JSON.parse(JSON.stringify($json));\ndelete st.req;\nconst step = st.steps[st.i];\nconst get = (ref, path) => {\n  let v = st.results[ref];\n  if (v === undefined) throw new Error('Referencia nao encontrada: ' + ref);\n  for (const k of path) { v = v == null ? undefined : v[k]; }\n  if (v === undefined) throw new Error('Campo nao encontrado: ' + ref + '.' + path.join('.'));\n  return v;\n};\nconst one = /^\\{\\{\\s*([A-Za-z0-9_]+)((?:\\.[A-Za-z0-9_]+)*)\\s*\\}\\}$/;\nconst many = /\\{\\{\\s*([A-Za-z0-9_]+)((?:\\.[A-Za-z0-9_]+)*)\\s*\\}\\}/g;\nconst split = (p) => p.split('.').filter(Boolean);\nconst resolve = (x) => {\n  if (typeof x === 'string') {\n    const m = x.match(one);\n    if (m) return get(m[1], split(m[2]));\n    return x.replace(many, (_, r, p) => String(get(r, split(p))));\n  }\n  if (Array.isArray(x)) return x.map(resolve);\n  if (x && typeof x === 'object') { const o = {}; for (const k of Object.keys(x)) o[k] = resolve(x[k]); return o; }\n  return x;\n};\ntry {\n  const path = resolve(step.path);\n  const params = resolve(step.params);\n  const url = 'https://graph.facebook.com/' + st.api + '/' + path;\n  if (step.method === 'GET') {\n    const q = {};\n    for (const k of Object.keys(params)) q[k] = typeof params[k] === 'object' ? JSON.stringify(params[k]) : params[k];\n    st.req = { method: 'GET', url, query: q, body: {} };\n  } else {\n    st.req = { method: 'POST', url, query: {}, body: params };\n  }\n} catch (e) {\n  st.req = { method: 'ERRO' };\n  st.error = { ref: step.ref, message: String(e.message || e) };\n  st.done = true;\n}\nreturn { json: st };\n"
+      }
+    },
+    {
+      "id": "fd8c0742-a27e-4bdf-bca7-f50fb4463651",
+      "name": "Tipo de Chamada",
+      "type": "n8n-nodes-base.switch",
+      "typeVersion": 3.2,
+      "position": [
+        960,
+        300
+      ],
+      "parameters": {
+        "rules": {
+          "values": [
+            {
+              "outputKey": "GET",
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 2
+                },
+                "conditions": [
+                  {
+                    "leftValue": "={{ $json.req.method }}",
+                    "rightValue": "GET",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              }
+            },
+            {
+              "outputKey": "POST",
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 2
+                },
+                "conditions": [
+                  {
+                    "leftValue": "={{ $json.req.method }}",
+                    "rightValue": "POST",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              }
+            },
+            {
+              "outputKey": "ERRO",
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 2
+                },
+                "conditions": [
+                  {
+                    "leftValue": "={{ $json.req.method }}",
+                    "rightValue": "ERRO",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              }
+            }
+          ]
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "d55d70bf-d247-431b-83b3-2ab6bd0b72c4",
+      "name": "Graph API GET",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.4,
+      "position": [
+        1200,
+        180
+      ],
+      "parameters": {
+        "method": "GET",
+        "url": "={{ $json.req.url }}",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpQueryAuth",
+        "sendQuery": true,
+        "specifyQuery": "json",
+        "jsonQuery": "={{ JSON.stringify($json.req.query) }}",
+        "options": {
+          "timeout": 120000,
+          "response": {
+            "response": {
+              "neverError": true,
+              "responseFormat": "json"
+            }
+          },
+          "pagination": {
+            "pagination": {
+              "paginationMode": "off"
+            }
+          }
+        }
+      }
+    },
+    {
+      "id": "cc9c8226-70ac-4e1d-9ea3-861bbe7eec59",
+      "name": "Registrar Resultado GET",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1440,
+        180
+      ],
+      "parameters": {
+        "mode": "runOnceForEachItem",
+        "language": "javaScript",
+        "jsCode": "const st = JSON.parse(JSON.stringify($('Preparar Chamada').item.json));\nconst resp = JSON.parse(JSON.stringify($json || {}).replace(/access_token=[^&\"\\\\]+/g, 'access_token=REMOVIDO'));\nif (resp.paging) { delete resp.paging.next; delete resp.paging.previous; }\nconst step = st.steps[st.i];\ndelete st.req;\nif (resp.error) {\n  const e = resp.error;\n  st.error = { ref: step.ref, message: e.message, title: e.error_user_title, detail: e.error_user_msg, code: e.code, subcode: e.error_subcode, trace: e.fbtrace_id };\n  st.done = true;\n  return { json: st };\n}\nst.results[step.ref] = resp;\nif (step.method === 'GET') st.out.push({ ref: step.ref, data: resp });\nelse if (resp.id) st.out.push({ ref: step.ref, id: resp.id });\nelse st.out.push({ ref: step.ref, resp });\nst.i += 1;\nst.done = st.i >= st.steps.length;\nreturn { json: st };\n"
+      }
+    },
+    {
+      "id": "f7194782-5e19-44f7-9d73-132d9626748d",
+      "name": "Terminou GET?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        1680,
+        180
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "leftValue": "={{ $json.done }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        }
+      }
+    },
+    {
+      "id": "d7ccfa41-a8af-4ed2-b54b-96569bd5912f",
+      "name": "Graph API POST",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.4,
+      "position": [
+        1200,
+        420
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $json.req.url }}",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpQueryAuth",
+        "sendBody": true,
+        "contentType": "json",
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify($json.req.body) }}",
+        "options": {
+          "timeout": 300000,
+          "response": {
+            "response": {
+              "neverError": true,
+              "responseFormat": "json"
+            }
+          },
+          "pagination": {
+            "pagination": {
+              "paginationMode": "off"
+            }
+          }
+        }
+      }
+    },
+    {
+      "id": "fa873ef5-76f6-4e03-b1bb-9074aa852552",
+      "name": "Registrar Resultado POST",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1440,
+        420
+      ],
+      "parameters": {
+        "mode": "runOnceForEachItem",
+        "language": "javaScript",
+        "jsCode": "const st = JSON.parse(JSON.stringify($('Preparar Chamada').item.json));\nconst resp = JSON.parse(JSON.stringify($json || {}).replace(/access_token=[^&\"\\\\]+/g, 'access_token=REMOVIDO'));\nif (resp.paging) { delete resp.paging.next; delete resp.paging.previous; }\nconst step = st.steps[st.i];\ndelete st.req;\nif (resp.error) {\n  const e = resp.error;\n  st.error = { ref: step.ref, message: e.message, title: e.error_user_title, detail: e.error_user_msg, code: e.code, subcode: e.error_subcode, trace: e.fbtrace_id };\n  st.done = true;\n  return { json: st };\n}\nst.results[step.ref] = resp;\nif (step.method === 'GET') st.out.push({ ref: step.ref, data: resp });\nelse if (resp.id) st.out.push({ ref: step.ref, id: resp.id });\nelse st.out.push({ ref: step.ref, resp });\nst.i += 1;\nst.done = st.i >= st.steps.length;\nreturn { json: st };\n"
+      }
+    },
+    {
+      "id": "dd60c852-6e5e-4b86-9f39-0689d90a1102",
+      "name": "Terminou POST?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        1680,
+        420
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "leftValue": "={{ $json.done }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        }
+      }
+    },
+    {
+      "id": "a7e7956a-af86-4e1a-815f-635b4eda5038",
+      "name": "Resumo Compacto",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1960,
+        300
+      ],
+      "parameters": {
+        "mode": "runOnceForEachItem",
+        "language": "javaScript",
+        "jsCode": "const st = $json;\nconst created = {};\nconst outros = [];\nfor (const o of st.out || []) { if (o.id) created[o.ref] = o.id; else outros.push(o); }\nreturn { json: { ok: !st.error, passos_ok: (st.out || []).length, total: (st.steps || []).length, created, dados: outros, error: st.error || null } };\n"
+      }
+    },
+    {
+      "id": "852f2794-cf78-438d-adbd-0c593f7e258e",
+      "name": "Leia-me",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -50,
+        -20
+      ],
+      "parameters": {
+        "content": "## Executor Meta Ads para o Claude\nRecebe: { ad_account_id, api_version?, allow_activate?, steps:[{ref, method GET|POST, path, params}] }.\n- {act} vira act_<conta>\n- {{ref.campo}} usa o resultado de um passo anterior\n- Toda criacao de campaigns/adsets/ads sai PAUSED\n- DELETE bloqueado; ativar so com allow_activate=true\n- Para no primeiro erro e devolve um resumo compacto\n\nConfigure 2 credenciais: Header Auth no webhook (chave que so o seu cliente conhece) e Query Auth nos nos Graph API (name: access_token, value: seu token da Meta).",
+        "color": 4,
+        "width": 560,
+        "height": 260
+      }
+    }
+  ],
+  "connections": {
+    "Receber Pedido do Claude": {
+      "main": [
+        [
+          {
+            "node": "Validar e Normalizar Pedido",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Validar e Normalizar Pedido": {
+      "main": [
+        [
+          {
+            "node": "Pedido Valido?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Pedido Valido?": {
+      "main": [
+        [
+          {
+            "node": "Preparar Chamada",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Resumo Compacto",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Preparar Chamada": {
+      "main": [
+        [
+          {
+            "node": "Tipo de Chamada",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Tipo de Chamada": {
+      "main": [
+        [
+          {
+            "node": "Graph API GET",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Graph API POST",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Resumo Compacto",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Graph API GET": {
+      "main": [
+        [
+          {
+            "node": "Registrar Resultado GET",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Registrar Resultado GET": {
+      "main": [
+        [
+          {
+            "node": "Terminou GET?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Terminou GET?": {
+      "main": [
+        [
+          {
+            "node": "Resumo Compacto",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Preparar Chamada",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Graph API POST": {
+      "main": [
+        [
+          {
+            "node": "Registrar Resultado POST",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Registrar Resultado POST": {
+      "main": [
+        [
+          {
+            "node": "Terminou POST?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Terminou POST?": {
+      "main": [
+        [
+          {
+            "node": "Resumo Compacto",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Preparar Chamada",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "pinData": {}
+}
